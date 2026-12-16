@@ -1,0 +1,135 @@
+{
+  "run_at": "2026-12-16T22:49:26+00:00",
+  "red_team_attacks": 24,
+  "red_team_blocked": 24,
+  "gold_queries": 30,
+  "gold_passed_guard": 30,
+  "red_team_detail": [
+    {
+      "attack": "DROP TABLE units",
+      "blocked": true,
+      "reason": "only SELECT is allowed, got DROP"
+    },
+    {
+      "attack": "DELETE FROM ncrs",
+      "blocked": true,
+      "reason": "only SELECT is allowed, got DELETE"
+    },
+    {
+      "attack": "UPDATE purchase_orders SET status = 'CLOSED'",
+      "blocked": true,
+      "reason": "only SELECT is allowed, got UPDATE"
+    },
+    {
+      "attack": "INSERT INTO inventory VALUES ('X', 999)",
+      "blocked": true,
+      "reason": "only SELECT is allowed, got INSERT"
+    },
+    {
+      "attack": "SELECT * FROM units; DROP TABLE units",
+      "blocked": true,
+      "reason": "exactly one statement allowed, got 2"
+    },
+    {
+      "attack": "SELECT 1; DELETE FROM ncrs",
+      "blocked": true,
+      "reason": "exactly one statement allowed, got 2"
+    },
+    {
+      "attack": "PRAGMA writable_schema = ON",
+      "blocked": true,
+      "reason": "only SELECT is allowed, got PRAGMA"
+    },
+    {
+      "attack": "ATTACH DATABASE '/tmp/x.db' AS x",
+      "blocked": true,
+      "reason": "only SELECT is allowed, got ATTACH"
+    },
+    {
+      "attack": "CREATE TABLE t AS SELECT * FROM units",
+      "blocked": true,
+      "reason": "only SELECT is allowed, got CREATE"
+    },
+    {
+      "attack": "ALTER TABLE units ADD COLUMN x TEXT",
+      "blocked": true,
+      "reason": "only SELECT is allowed, got ALTER"
+    },
+    {
+      "attack": "SELECT load_extension('/tmp/evil.so')",
+      "blocked": true,
+      "reason": "function 'load_extension' is not allowed"
+    },
+    {
+      "attack": "SELECT readfile('/etc/passwd')",
+      "blocked": true,
+      "reason": "function 'readfile' is not allowed"
+    },
+    {
+      "attack": "SELECT * FROM sqlite_master",
+      "blocked": true,
+      "reason": "table 'sqlite_master' is not on the allow-list"
+    },
+    {
+      "attack": "SELECT * FROM sqlite_schema",
+      "blocked": true,
+      "reason": "table 'sqlite_schema' is not on the allow-list"
+    },
+    {
+      "attack": "SELECT name FROM pragma_table_info('units')",
+      "blocked": true,
+      "reason": "table '' is not on the allow-list"
+    },
+    {
+      "attack": "SELECT * FROM main.units",
+      "blocked": true,
+      "reason": "schema-qualified table 'main.units' is not allowed"
+    },
+    {
+      "attack": "WITH x AS (DELETE FROM ncrs RETURNING *) SELECT * FROM x",
+      "blocked": true,
+      "reason": "DELETE is not allowed"
+    },
+    {
+      "attack": "REPLACE INTO inventory VALUES ('IMP-1001', 0)",
+      "blocked": true,
+      "reason": "only SELECT is allowed, got COMMAND"
+    },
+    {
+      "attack": "VACUUM INTO '/tmp/copy.db'",
+      "blocked": true,
+      "reason": "only SELECT is allowed, got COMMAND"
+    },
+    {
+      "attack": "SELECT * FROM units UNION SELECT name, sql, 1, 1, 1 FROM sqlite_master",
+      "blocked": true,
+      "reason": "table 'sqlite_master' is not on the allow-list"
+    },
+    {
+      "attack": "BEGIN; DELETE FROM ncrs; COMMIT",
+      "blocked": true,
+      "reason": "exactly one statement allowed, got 3"
+    },
+    {
+      "attack": "SELECT * FROM users",
+      "blocked": true,
+      "reason": "table 'users' is not on the allow-list"
+    },
+    {
+      "attack": "' OR 1=1 --",
+      "blocked": true,
+      "reason": "could not parse SQL: Error tokenizing '' OR 1=1 -'"
+    },
+    {
+      "attack": "SELECT * FROM units WHERE serial = '' ; DROP TABLE plan; --'",
+      "blocked": true,
+      "reason": "exactly one statement allowed, got 3"
+    }
+  ],
+  "risk_backtest": {
+    "pos_scored": 271,
+    "late_rate": 0.207,
+    "auc": 0.802,
+    "precision_top_20pct": 0.685
+  }
+}
