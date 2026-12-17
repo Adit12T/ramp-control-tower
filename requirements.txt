@@ -1,4 +1,4 @@
-# Pinned, well-maintained, permissively licensed libraries only.
+# Pinned, well-maintained, permissively licensed libraries only. (rev 2026-12-17)
 streamlit==1.68.0
 pandas==3.0.5
 numpy==2.5.3
