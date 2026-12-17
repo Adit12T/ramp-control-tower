@@ -46,11 +46,15 @@ f = d["f"]
 status = ("ON TRACK", "good") if f.gap >= 0 else (("AT RISK", "warn") if f.gap >= -3 else ("OFF PLAN", "bad"))
 st.markdown(ui.header(AS_OF.strftime("%b %d, %Y"), f"{status[0]} · {f.month}", status[1]), unsafe_allow_html=True)
 
-tabs = st.tabs(["◎  COO brief", "▲  Ramp", "✓  Quality", "⛓  Supply", "⌕  Ask the data", "ⓘ  Method"])
+tabs = st.tabs(["◎  COO brief", "▲  Ramp", "⟲  Recovery what-if", "✓  Quality", "⛓  Supply", "◈  Suppliers",
+                "⌕  Ask the data", "ⓘ  Method"])
+T_BRIEF, T_RAMP, T_WHATIF, T_QUAL, T_SUPPLY, T_SUP, T_ASK, T_METHOD = tabs
 
 # =========================================================== COO BRIEF
-with tabs[0]:
+with T_BRIEF:
     st.markdown(ui.hero(f), unsafe_allow_html=True)
+    st.download_button("⤓ Download this week's brief (Markdown)", m.weekly_brief_md(con()),
+                       f"ramp-brief-{AS_OF:%Y-%m-%d}.md", "text/markdown")
     st.write("")
     wb, sy, otif, aging, short = d["wb"], d["sy"], d["otif"], d["aging"], d["short"]
     hist = wb[~wb.is_future]
@@ -103,7 +107,7 @@ with tabs[0]:
         st.plotly_chart(fig, width="stretch", config=PLOT)
 
 # =========================================================== RAMP
-with tabs[1]:
+with T_RAMP:
     wb, bh = d["wb"], d["bh"]
     st.markdown(ui.section("Weekly output vs ramp plan", "S-curve plan; bars are completed units"),
                 unsafe_allow_html=True)
@@ -148,7 +152,7 @@ with tabs[1]:
         st.plotly_chart(fig, width="stretch", config=PLOT)
 
 # =========================================================== QUALITY
-with tabs[2]:
+with T_QUAL:
     sy, sya = d["sy"], d["sy_all"]
     k = st.columns(4)
     k[0].markdown(ui.kpi("RTY · last 8 wk", f"{d['rty8']:.0%}", f"all-time {m.rty(con()):.0%}",
@@ -203,7 +207,7 @@ with tabs[2]:
     st.dataframe(d["mrb"], hide_index=True, width="stretch")
 
 # =========================================================== SUPPLY
-with tabs[3]:
+with T_SUPPLY:
     o = d["otif"]
     st.markdown(ui.section("Supplier OTIF: the flattery gap",
                            "Many ERPs measure on-time against the latest CONFIRMED date. Measured against the "
@@ -255,6 +259,8 @@ with tabs[3]:
                            f"{d['bt']['precision_top_20pct']:.0%} of the top-20 % riskiest were late "
                            f"(base rate {d['bt']['late_rate']:.0%})."), unsafe_allow_html=True)
     r = d["risk"]
+    st.download_button("Download late-PO list (CSV)", r.drop(columns=["band"]).to_csv(index=False),
+                       "late_po_risk.csv", "text/csv")
     st.dataframe(r[["po_number", "supplier", "part_no", "need_date", "confirmed_date", "slack_days", "acknowledged",
                     "supplier_late_rate", "risk", "band"]], hide_index=True, width="stretch", height=360,
                  column_config={
@@ -262,8 +268,94 @@ with tabs[3]:
                      "supplier_late_rate": st.column_config.NumberColumn("Supplier late rate", format="percent"),
                      "acknowledged": st.column_config.CheckboxColumn("Ack'd")})
 
+# =========================================================== RECOVERY WHAT-IF
+with T_WHATIF:
+    st.markdown(ui.section("How do we close the gap this month?",
+                           "Add capacity, expedite the POs that feed short parts, and see the new month-end "
+                           "projection. The projection is capped by long-lead material."), unsafe_allow_html=True)
+    cands = m.expedite_candidates(con())
+    a, b = st.columns([1, 2])
+    extra = a.slider("Extra units / week (shift, overtime, rework crew)", 0.0, 5.0, 0.0, 0.5, format="+%.1f")
+    pick = b.multiselect("Expedite these POs to arrive by their need date", cands.po_number.tolist(),
+                         format_func=lambda x: (f"{x} · {cands.set_index('po_number').loc[x, 'part_no']} · "
+                                                f"{cands.set_index('po_number').loc[x, 'days_late_vs_need']} d late"))
+    base = m.what_if(con())
+    sc = m.what_if(con(), extra, tuple(pick))
+    k = st.columns(4)
+    k[0].markdown(ui.kpi("Projected month-end", f"{sc['projected']}", f"{sc['projected'] - base['projected']:+d} vs "
+                         f"today's path", "up" if sc["projected"] > base["projected"] else "flat"),
+                  unsafe_allow_html=True)
+    k[1].markdown(ui.kpi("Gap to plan", f"{sc['gap']:+d}", f"plan {f.planned}", "up" if sc["gap"] >= 0 else "down"),
+                  unsafe_allow_html=True)
+    k[2].markdown(ui.kpi("Units at risk (8 wk)", f"{sc['units_at_risk']}",
+                         f"{sc['units_at_risk'] - base['units_at_risk']:+d} vs today",
+                         "up" if sc["units_at_risk"] < base["units_at_risk"] else "flat"), unsafe_allow_html=True)
+    k[3].markdown(ui.kpi("Limited by", sc["limited_by"].title(), "capacity or material", "flat"),
+                  unsafe_allow_html=True)
+    st.write("")
+    st.markdown(ui.section("Expedite candidates", "Open POs for short parts whose confirmed date is after the "
+                           "need date"), unsafe_allow_html=True)
+    st.dataframe(cands, hide_index=True, width="stretch",
+                 column_config={"po_number": "PO", "supplier": "Supplier", "part_no": "Part", "open_qty": "Open qty",
+                                "need_date": "Need date", "confirmed_date": "Confirmed",
+                                "days_late_vs_need": st.column_config.ProgressColumn(
+                     "Days late vs need", min_value=0, max_value=max(10, int(cands.days_late_vs_need.max() or 0)),
+                     format="%d d")})
+    st.caption("Simple model: weekly capacity is the last-4-week run rate plus your added units; material allows "
+               "only as many starts as long-lead parts on hand plus confirmed POs. It is a planning aid, not a "
+               "schedule.")
+
+# =========================================================== SUPPLIER DRILL-DOWN
+with T_SUP:
+    names = m.supplier_otif(con()).supplier.tolist()
+    who = st.selectbox("Supplier", names, help="Sorted worst OTIF first")
+    sp = m.supplier_profile(con(), who)
+    k = st.columns(5)
+    k[0].markdown(ui.kpi("OTIF vs promise", f"{sp['otif_promise']:.0%}", "last 120 days",
+                         "down" if sp["otif_promise"] < .85 else "up"), unsafe_allow_html=True)
+    k[1].markdown(ui.kpi("OTIF vs confirmed", f"{sp['otif_confirmed']:.0%}",
+                         f"gap {(sp['otif_confirmed'] - sp['otif_promise']) * 100:.0f} pts", "flat"),
+                  unsafe_allow_html=True)
+    k[2].markdown(ui.kpi("Avg days late", f"{sp['avg_days_late']:.1f}", "vs promise", "flat"),
+                  unsafe_allow_html=True)
+    k[3].markdown(ui.kpi("Open POs", f"{len(sp['open_pos'])}", f"{sp['high_risk']} high risk",
+                         "down" if sp["high_risk"] else "up"), unsafe_allow_html=True)
+    k[4].markdown(ui.kpi("Linked NCRs", f"{len(sp['ncrs'])}", f"{sp['open_ncrs']} open",
+                         "down" if sp["open_ncrs"] else "flat"), unsafe_allow_html=True)
+    st.write("")
+    a, b = st.columns([1.3, 1])
+    with a:
+        t = sp["trend"].copy()
+        thin = t.pos < 3  # too few POs that month to read a rate
+        t.loc[thin, ["otif_promise", "otif_confirmed"]] = None
+        fig = go.Figure()
+        fig.add_bar(x=t.month, y=t.pos, name="POs due", marker_color="rgba(148,163,184,.25)", yaxis="y2")
+        fig.add_scatter(x=t.month, y=t.otif_confirmed, name="vs confirmed", line=dict(color=ui.GREEN, width=3))
+        fig.add_scatter(x=t.month, y=t.otif_promise, name="vs promise", line=dict(color=ui.ROSE, width=3))
+        fig.update_layout(title=f"OTIF by month · {who}", height=380, yaxis=dict(tickformat=".0%", range=[0, 1.05]),
+                          yaxis2=dict(overlaying="y", side="right", showgrid=False, title="POs due", dtick=1,
+                                      rangemode="tozero"))
+        st.plotly_chart(fig, width="stretch", config=PLOT)
+        st.caption("Rates are hidden for months with fewer than 3 POs due.")
+    with b:
+        st.markdown(ui.section("Parts supplied"), unsafe_allow_html=True)
+        st.dataframe(sp["parts"], hide_index=True, width="stretch",
+                     column_config={"part_no": "Part", "description": "Description", "lead_time_days": "Lead time (d)",
+                                    "critical": st.column_config.CheckboxColumn("Critical")})
+    st.markdown(ui.section("Open POs, riskiest first"), unsafe_allow_html=True)
+    st.dataframe(sp["open_pos"][["po_number", "part_no", "need_date", "confirmed_date", "slack_days", "acknowledged",
+                                 "risk", "band"]], hide_index=True, width="stretch",
+                 column_config={"po_number": "PO", "part_no": "Part", "need_date": "Need date",
+                                "confirmed_date": "Confirmed", "slack_days": "Slack (d)", "band": "Band",
+                                "risk": st.column_config.ProgressColumn("Risk", min_value=0, max_value=1,
+                                                                        format="percent"),
+                                "acknowledged": st.column_config.CheckboxColumn("Ack'd")})
+    if len(sp["ncrs"]):
+        st.markdown(ui.section("NCRs linked to this supplier's parts"), unsafe_allow_html=True)
+        st.dataframe(sp["ncrs"], hide_index=True, width="stretch")
+
 # =========================================================== ASK THE DATA
-with tabs[4]:
+with T_ASK:
     st.markdown(ui.section("Ask the data",
                            "Question → SQL → guarded, read-only execution. The SQL is always shown."),
                 unsafe_allow_html=True)
@@ -312,7 +404,7 @@ with tabs[4]:
                 st.plotly_chart(fig, width="stretch", config=PLOT)
 
 # =========================================================== METHOD
-with tabs[5]:
+with T_METHOD:
     st.markdown(ui.section("KPI definitions"), unsafe_allow_html=True)
     st.markdown("""
 | KPI | Formula |

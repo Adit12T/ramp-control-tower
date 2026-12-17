@@ -175,6 +175,8 @@ def hero(f) -> str:
     return f"""<div class="hero"><h2>{html.escape(f.month)}: projected <span style="color:{AMBER}">{f.projected}</span>
       of {f.planned} planned units <span style="color:{GREEN if f.gap >= 0 else ROSE}">({gap})</span></h2>
       <p>At the last-4-week run rate of <b>{f.run_rate}</b> units/week the month ends {tone}.
+      Material on hand and confirmed POs allow <b>{f.material_cap if f.material_cap < 10**5 else "unlimited"}</b>
+      more starts this month (tightest long-lead part: {html.escape(f.binding_part)}).
       The risks below are ranked by units they can stop.</p>
       <div class="track"><div class="fill-proj" style="width:{pct_proj:.1f}%"></div>
       <div class="fill-done" style="width:{pct_done:.1f}%"></div>

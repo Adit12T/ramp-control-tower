@@ -72,6 +72,9 @@ class MonthForecast:
     projected: int
     run_rate: float
     gap: int
+    material_cap: int = 0          # more unit STARTS the material on hand + confirmed POs allow by month end
+    binding_part: str = ""
+    projected_constrained: int = 0  # run-rate projection capped by material
 
 
 def month_forecast(con, as_of: date = AS_OF) -> MonthForecast:
@@ -86,8 +89,46 @@ def month_forecast(con, as_of: date = AS_OF) -> MonthForecast:
     run_rate = float(hist.completed.mean())
     remaining_weeks = len(in_month[in_month.week_start.dt.date >= monday(as_of)])
     projected = int(round(done + run_rate * remaining_weeks))
+    cap, part = material_cap(con, next_month - timedelta(days=1))
+    constrained = int(round(done + min(run_rate * remaining_weeks, cap)))
     return MonthForecast(month_start.strftime("%B %Y"), planned, int(done), projected, round(run_rate, 1),
-                         projected - planned)
+                         projected - planned, cap, part, constrained)
+
+
+def material_cap(con, through: date, expedite: tuple[str, ...] = ()) -> tuple[int, str]:
+    """Units that can still START by ``through``: min over parts of (on hand + open PO qty confirmed by
+    then) / qty per unit. The part with the lowest value is the binding constraint.
+
+    Parts whose lead time ends before ``through`` are skipped: a new PO placed today still arrives in time."""
+    parts = q(con, "SELECT p.part_no, p.description, p.qty_per_unit, p.lead_time_days, i.on_hand FROM parts p "
+                   "JOIN inventory i USING (part_no)")
+    parts = parts[[AS_OF + timedelta(days=int(d)) > through for d in parts.lead_time_days]]
+    if parts.empty:
+        return 10**6, "none (all parts can still be ordered in time)"
+    po = _open_po(con)
+    if expedite:
+        mask = po.po_number.isin(expedite)
+        po.loc[mask, "confirmed_date"] = po.loc[mask, ["confirmed_date", "need_date"]].min(axis=1)
+    po = po[po.confirmed_date <= through.isoformat()].groupby("part_no").open_qty.sum()
+    parts["units"] = ((parts.on_hand + parts.part_no.map(po).fillna(0)) // parts.qty_per_unit).astype(int)
+    row = parts.sort_values("units").iloc[0]
+    return int(row.units), f"{row.part_no} {row.description}"
+
+
+def what_if(con, extra_units_per_week: float = 0.0, expedite: tuple[str, ...] = ()) -> dict:
+    """Recovery scenario: add capacity and/or expedite POs. Returns the new month-end projection."""
+    f = month_forecast(con)
+    wb = weekly_build(con)
+    month_start = AS_OF.replace(day=1)
+    next_month = (month_start + timedelta(days=32)).replace(day=1)
+    remaining = int(((wb.week_start.dt.date >= monday(AS_OF)) & (wb.week_start.dt.date < next_month)).sum())
+    cap, part = material_cap(con, next_month - timedelta(days=1), expedite)
+    capacity = (f.run_rate + extra_units_per_week) * remaining
+    projected = int(round(f.completed + min(capacity, cap)))
+    sh = shortages(con, expedite=expedite)
+    return {"projected": projected, "gap": projected - f.planned, "material_cap": cap, "binding_part": part,
+            "limited_by": "material" if cap < capacity else "capacity",
+            "units_at_risk": int(sh.units_at_risk.sum())}
 
 
 # ------------------------------------------------------------------ quality
@@ -174,18 +215,27 @@ def otif_trend(con) -> pd.DataFrame:
                                                    n=("po_number", "count")).reset_index()
 
 
-def shortages(con, horizon_weeks: int = 8) -> pd.DataFrame:
+def _open_po(con) -> pd.DataFrame:
+    return q(con, """SELECT p.po_number, p.part_no, p.supplier_id, p.qty - COALESCE((SELECT SUM(qty_received)
+                     FROM receipts r WHERE r.po_number = p.po_number), 0) AS open_qty, p.confirmed_date,
+                     p.promise_date, p.need_date, p.acknowledged FROM purchase_orders p WHERE status = 'OPEN'""")
+
+
+def shortages(con, horizon_weeks: int = 8, expedite: tuple[str, ...] = ()) -> pd.DataFrame:
     """Material coverage for the next N planned weeks, using CONFIRMED dates for open POs.
 
     Only weeks INSIDE the part's lead time count as shortages: beyond the lead time a new PO
-    can still cover the demand (normal MRP logic), so those weeks are "to be ordered", not at risk."""
+    can still cover the demand (normal MRP logic), so those weeks are "to be ordered", not at risk.
+
+    ``expedite``: PO numbers assumed pulled in to arrive by their need date (what-if)."""
     parts = q(con, "SELECT p.*, s.name supplier, i.on_hand FROM parts p JOIN suppliers s USING (supplier_id) "
                    "JOIN inventory i USING (part_no)")
     plan = q(con, "SELECT week_start, planned_units FROM plan WHERE week_start >= ? ORDER BY week_start LIMIT ?",
              (monday(AS_OF).isoformat(), horizon_weeks))
-    open_po = q(con, """SELECT p.po_number, p.part_no, p.qty - COALESCE((SELECT SUM(qty_received) FROM receipts r
-                        WHERE r.po_number = p.po_number), 0) AS open_qty, p.confirmed_date, p.promise_date,
-                        p.need_date, p.acknowledged FROM purchase_orders p WHERE status = 'OPEN'""")
+    open_po = _open_po(con)
+    if expedite:
+        mask = open_po.po_number.isin(expedite)
+        open_po.loc[mask, "confirmed_date"] = open_po.loc[mask, ["confirmed_date", "need_date"]].min(axis=1)
     rows = []
     for _, part in parts.iterrows():
         supply = part.on_hand
@@ -284,3 +334,61 @@ def top_risks(con, n: int = 6) -> pd.DataFrame:
     rank = {"Material shortage": 0, "Late PO risk": 1, "Aging NCR": 2}
     df["_r"] = df.type.map(rank)
     return df.sort_values(["impact_units", "_r"], ascending=[False, True]).drop(columns="_r").head(n)
+
+
+# ------------------------------------------------------------------ supplier drill-down + weekly brief
+def supplier_profile(con, supplier: str) -> dict:
+    po = po_delivery(con)
+    mine = po[po.supplier == supplier]
+    recent = mine[pd.to_datetime(mine.promise_date) >= pd.Timestamp(AS_OF - timedelta(days=120))]
+    risk = late_po_risk(con)
+    open_mine = risk[risk.supplier == supplier]
+    ncr = q(con, "SELECT n.ncr_id, n.serial, n.station, n.defect_code, n.part_no, n.severity, n.opened, n.closed "
+                 "FROM ncrs n JOIN suppliers s USING (supplier_id) WHERE s.name = ? ORDER BY n.opened DESC",
+            (supplier,))
+    trend = mine.assign(month=pd.to_datetime(mine.promise_date).dt.to_period("M").dt.start_time).groupby(
+        "month").agg(otif_promise=("otif_promise", "mean"), otif_confirmed=("otif_confirmed", "mean"),
+                     pos=("po_number", "count")).reset_index()
+    parts = q(con, "SELECT part_no, description, lead_time_days, critical FROM parts p JOIN suppliers s "
+                   "USING (supplier_id) WHERE s.name = ?", (supplier,))
+    return {"otif_promise": float(recent.otif_promise.mean()) if len(recent) else float("nan"),
+            "otif_confirmed": float(recent.otif_confirmed.mean()) if len(recent) else float("nan"),
+            "avg_days_late": float(recent.days_late.mean()) if len(recent) else 0.0,
+            "open_pos": open_mine, "high_risk": int((open_mine.band == "High").sum()),
+            "ncrs": ncr, "open_ncrs": int(ncr.closed.isna().sum()), "trend": trend, "parts": parts}
+
+
+def weekly_brief_md(con) -> str:
+    f = month_forecast(con)
+    top = top_risks(con, 5)
+    o = supplier_otif(con)
+    worst = o.iloc[0]
+    sy = station_yield(con, 8)
+    bottleneck = sy.sort_values("fpy").iloc[0]
+    lines = [f"# Ramp brief - week of {monday(AS_OF):%b %d, %Y}", "",
+             "_Fictional product, synthetic data._", "",
+             f"**{f.month}:** {f.completed} built, projected **{f.projected}** of {f.planned} planned "
+             f"({f.gap:+d}) at {f.run_rate}/week. Material allows {f.material_cap} more starts this month "
+             f"(binding: {f.binding_part}); capped projection **{f.projected_constrained}**.", "",
+             "## What can stop the ramp"]
+    for _, r in top.iterrows():
+        lines.append(f"- **{r.type}** - {r['item']} ({r.owner}): {r.detail}")
+    lines += ["", "## Quality",
+              f"- RTY (8 weeks): {rty(con, 8):.0%}. Bottleneck: {bottleneck.station} at {bottleneck.fpy:.0%} FPY.",
+              "", "## Supply",
+              f"- Lowest OTIF: {worst.supplier} at {worst.otif_promise:.0%} vs original promise "
+              f"({worst.otif_confirmed:.0%} vs confirmed date).", "",
+              "## Asks", "- Expedite the high-risk POs above, or approve alternates.",
+              "- Review NCRs open more than 14 days at the next MRB."]
+    return "\n".join(lines)
+
+
+def expedite_candidates(con) -> pd.DataFrame:
+    """Open POs for parts that are short inside lead time, confirmed AFTER they are needed."""
+    sh = shortages(con)
+    short_parts = set(sh[sh.units_at_risk > 0].part_no)
+    po = _open_po(con).merge(q(con, "SELECT supplier_id, name AS supplier FROM suppliers"), on="supplier_id")
+    po = po[po.part_no.isin(short_parts) & (po.confirmed_date > po.need_date)].copy()
+    po["days_late_vs_need"] = (pd.to_datetime(po.confirmed_date) - pd.to_datetime(po.need_date)).dt.days
+    return po.sort_values("need_date")[["po_number", "supplier", "part_no", "open_qty", "need_date",
+                                        "confirmed_date", "days_late_vs_need"]]

@@ -66,6 +66,29 @@ def late_po_risk(limit: int = 15) -> list[dict]:
 
 
 @server.tool()
+def expedite_candidates() -> list[dict]:
+    """Open POs for parts that are short inside lead time and confirmed after their need date."""
+    return _records(m.expedite_candidates(_con))
+
+
+@server.tool()
+def recovery_what_if(extra_units_per_week: float = 0.0, expedite_pos: list[str] | None = None) -> dict:
+    """Month-end projection if we add capacity and/or expedite the given POs to their need date."""
+    return m.what_if(_con, extra_units_per_week, tuple(expedite_pos or ()))
+
+
+@server.tool()
+def supplier_profile(supplier: str) -> dict:
+    """OTIF, lateness, open POs with risk and linked NCRs for one supplier (exact name)."""
+    sp = m.supplier_profile(_con, supplier)
+    return {"otif_promise": round(sp["otif_promise"], 3), "otif_confirmed": round(sp["otif_confirmed"], 3),
+            "avg_days_late": round(sp["avg_days_late"], 2), "high_risk_open_pos": sp["high_risk"],
+            "open_pos": _records(sp["open_pos"][["po_number", "part_no", "need_date", "confirmed_date", "risk",
+                                                 "band"]].round(3)),
+            "ncrs": _records(sp["ncrs"])}
+
+
+@server.tool()
 def run_readonly_query(sql: str) -> dict:
     """Run ONE read-only SELECT on the factory tables (guardrailed, max 500 rows, 2 s limit)."""
     v, df = run_readonly(DB, sql)

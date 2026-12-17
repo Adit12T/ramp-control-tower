@@ -93,7 +93,8 @@ def ramp_plan(week_idx: int) -> int:
 
 
 def build(seed: int = 42, db_path: Path = DB) -> dict:
-    rng = random.Random(seed)  # nosec B311 - seeded RNG for reproducible synthetic data
+    # Seeded RNG for reproducible synthetic data (not used for security).
+    rng = random.Random(seed)  # nosec B311
     db_path.parent.mkdir(parents=True, exist_ok=True)
     if db_path.exists():
         db_path.unlink()

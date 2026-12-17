@@ -10,7 +10,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -r requirements-dev.txt
-      - run: python -m pytest -q
+      - run: python -m pytest -q --cov=rct --cov-report=term --cov-fail-under=85
       - run: python -m rct.generate && python -m rct.evaluate
   security:
     runs-on: ubuntu-latest

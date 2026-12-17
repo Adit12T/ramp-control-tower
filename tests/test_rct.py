@@ -98,3 +98,52 @@ def test_mcp_tools_listed_and_readonly():
     names, blocked = asyncio.run(go())
     assert {"get_ramp_status", "late_po_risk", "run_readonly_query"} <= names
     assert "only SELECT is allowed" in blocked
+
+
+# ---------------- forecast, what-if, supplier profile, brief
+def test_material_cap_ignores_short_lead_parts(con):
+    from rct.generate import AS_OF
+    cap, part = m.material_cap(con, AS_OF.replace(day=31))
+    lead = dict(con.execute("SELECT part_no, lead_time_days FROM parts").fetchall())
+    assert cap >= 0 and lead[part.split()[0]] > 17  # binding part must be long-lead
+
+
+def test_expediting_short_part_pos_reduces_risk(con):
+    base = m.what_if(con)
+    ids = tuple(m.expedite_candidates(con).po_number)
+    better = m.what_if(con, 0, ids)
+    assert better["units_at_risk"] <= base["units_at_risk"]
+    assert m.what_if(con, 2)["projected"] >= base["projected"]
+
+
+def test_what_if_never_exceeds_material(con):
+    big = m.what_if(con, 100)
+    f = m.month_forecast(con)
+    assert big["projected"] <= f.completed + big["material_cap"] and big["limited_by"] == "material"
+
+
+def test_supplier_profile_and_brief(con):
+    sp = m.supplier_profile(con, "SYN Heat Exchanger Works")
+    assert 0 <= sp["otif_promise"] <= sp["otif_confirmed"] <= 1 and len(sp["parts"]) == 2
+    brief = m.weekly_brief_md(con)
+    assert brief.startswith("# Ramp brief") and "synthetic" in brief.lower()
+
+
+def test_ui_escapes_html():
+    import pandas as pd
+    from rct import ui
+    risk = pd.DataFrame([{"type": "Aging NCR", "item": "<script>alert(1)</script>", "owner": "x", "impact_units": 1,
+                          "detail": "<b>y</b>"}])
+    out = ui.risk_list(risk)
+    assert "<script>" not in out and "&lt;script&gt;" in out
+
+
+def test_dashboard_renders_without_errors():
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=300).run()
+    assert not at.exception
+    ms = at.multiselect[0]
+    ms.set_value(ms.options[:2]).run()
+    at.slider[0].set_value(2.0).run()
+    assert not at.exception

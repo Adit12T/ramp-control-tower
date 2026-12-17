@@ -6,7 +6,7 @@
 
 **▶ Live demo:** [adit12t-ramp-control-tower-app-xpqubq.streamlit.app](https://adit12t-ramp-control-tower-app-xpqubq.streamlit.app/) (free Streamlit Community Cloud; the first visit may take a few seconds to wake the app)
 
-![tests](https://img.shields.io/badge/tests-19%20passing-brightgreen) ![guardrails](https://img.shields.io/badge/SQL%20red%20team-24%2F24%20blocked-brightgreen) ![license](https://img.shields.io/badge/license-MIT-blue) ![python](https://img.shields.io/badge/python-3.12%2B-blue)
+![tests](https://img.shields.io/badge/tests-33%20passing-brightgreen) ![guardrails](https://img.shields.io/badge/SQL%20red%20team-24%2F24%20blocked-brightgreen) ![license](https://img.shields.io/badge/license-MIT-blue) ![python](https://img.shields.io/badge/python-3.12%2B-blue)
 
 ![COO brief](docs/screenshots/coo-brief.png)
 
@@ -20,12 +20,18 @@
 
 | Page | What it answers | Highlights |
 |---|---|---|
-| **COO brief** | Will we hit the month, and what can stop us? | Month projection vs plan, 6 KPI cards with sparklines, ranked "what can stop the ramp" list, cumulative build vs plan |
+| **COO brief** | Will we hit the month, and what can stop us? | Month projection vs plan, material-capped starts and the tightest long-lead part, 6 KPI cards with sparklines, ranked "what can stop the ramp" list, cumulative build vs plan, **one-click weekly brief (Markdown)** |
 | **Ramp** | Are we on the S-curve? | Weekly output vs plan (met/missed), 4-week rolling attainment, build-hours learning curve with fitted learning rate |
 | **Quality** | Where does rework hide? | FPY vs final yield by station, RTY, NCR (Non-Conformance Report) Pareto, NCR aging, MRB (Material Review Board) disposition times |
-| **Supply** | Which supplier is the real risk? | **"Flattery gap" chart** (OTIF vs original promise vs confirmed date), OTIF heat map by month, material coverage inside lead time, late-PO risk ranking |
+| **Recovery what-if** | How do we close the gap? | Add units per week and pick POs to expedite; see the new month-end projection, gap, units at risk, and whether capacity or material is the limit. Expedite candidates are the open POs for short parts confirmed after their need date. |
+| **Supply** | Which supplier is the real risk? | **"Flattery gap" chart** (OTIF vs original promise vs confirmed date), OTIF heat map by month, material coverage inside lead time, late-PO risk ranking (CSV export) |
+| **Suppliers** | What exactly is wrong with this supplier? | Drill-down per supplier: OTIF on both bases, average days late, open POs ranked by risk, monthly trend, parts supplied, linked NCRs |
 | **Ask the data** | Anything else | Natural-language-to-SQL with read-only guardrails; the SQL is always shown |
 | **Method** | How is each number computed? | Every KPI formula |
+
+| Recovery what-if | Supplier drill-down |
+|---|---|
+| ![Recovery what-if](docs/screenshots/recovery-what-if.png) | ![Supplier drill-down](docs/screenshots/supplier-drilldown.png) |
 
 | Quality | Supply |
 |---|---|
@@ -82,7 +88,9 @@ Layer 6 is tested on its own: even if validation were bypassed, a `DELETE` fails
 
 `rct/mcp_server.py` exposes the control tower to AI agents through the Model Context Protocol (MCP). All tools are read-only:
 
-`get_ramp_status`, `list_open_ncrs`, `supplier_otif`, `material_shortages`, `late_po_risk`, `run_readonly_query` (same guardrails).
+`get_ramp_status`, `list_open_ncrs`, `supplier_otif`, `supplier_profile`, `material_shortages`, `late_po_risk`, `expedite_candidates`, `recovery_what_if`, `run_readonly_query` (same guardrails).
+
+Example agent question: *"If we add 2 units a week and expedite the PEB-7001 POs, do we hit December?"*
 
 ```bash
 python -m rct.mcp_server                                    # stdio
@@ -107,7 +115,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 python -m rct.generate     # synthetic factory: 26 weeks of history, 10 weeks of plan (seed 42)
 python -m rct.evaluate     # guardrail red team + risk backtest -> eval/results.md
-python -m pytest -q        # 19 tests
+python -m pytest -q        # 33 tests, 96 % coverage
 streamlit run app.py       # http://localhost:8501
 ```
 
@@ -139,13 +147,27 @@ rct/ask.py          question -> SQL (local LLM, JSON-schema output)
 rct/mcp_server.py   MCP tools for AI agents
 rct/generate.py     synthetic factory data
 rct/evaluate.py     red team, gold queries, LLM accuracy, risk backtest
+tests/              unit, property-based fuzzing, MCP and UI tests
 eval/nl2sql_benchmark.json   30 questions with gold SQL + 24 attacks
 ```
+
+## How it is tested
+
+| Kind | What it proves |
+|---|---|
+| KPI tests | FPY ≤ final yield, RTY = product of FPYs, confirmed-basis OTIF ≥ promise-basis OTIF, the deteriorating supplier is found, the material cap only uses long-lead parts, expediting short-part POs reduces risk, the projection never exceeds material. |
+| **Guardrail fuzzing** (Hypothesis) | 500 random strings never crash the validator; 300 random combinations of writes, reads and SQL glue never change the database (checked by file hash). Recursive CTEs are denied by the authorizer; a slow cross-join is stopped by the 2-second limit. |
+| Red team + gold set | 24/24 attacks blocked, 30/30 gold queries allowed (also runs in CI). |
+| LLM path with a fake model | Execution-accuracy scoring works end to end; the request uses a JSON schema and temperature 0. |
+| MCP | All 9 tools answer; `DROP` through the SQL tool is refused. |
+| UI | HTML in data is escaped; the dashboard renders and the what-if controls run with no errors. |
+
+CI fails if coverage drops below 85 %.
 
 ## Limitations and next steps
 
 - SQLite keeps the demo zero-setup. Production data would come from an ERP, an MES (Manufacturing Execution System) and a PLM (Product Lifecycle Management) system through a governed warehouse.
-- The forecast is a run-rate projection, not a constrained schedule. Next: cap the projection by material coverage and station capacity.
+- The forecast is a run-rate projection capped by long-lead material, not a finite-capacity schedule. Next: model station capacity and WIP (work in progress).
 - The late-PO score uses hand-set, documented weights. Next: fit them on point-in-time history and recalibrate monthly.
 - Add role-based access control and audit logging for the Ask page.
 
