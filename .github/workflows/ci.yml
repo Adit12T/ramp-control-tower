@@ -24,6 +24,6 @@ jobs:
       - name: Static security checks (bandit, PyCQA)
         run: pip install bandit && bandit -q -r rct app.py
       - name: Secret scan (gitleaks, free for personal accounts)
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
