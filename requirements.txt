@@ -1,5 +1,5 @@
 # Pinned, well-maintained, permissively licensed libraries only. (rev 2026-12-17)
-streamlit==1.68.0
+streamlit==1.69.0
 pandas==3.1.2
 numpy==2.5.5
 plotly==7.2.0
